@@ -1,88 +1,86 @@
 # Three-Tier Application Deployment on AWS (Using 3 Ubuntu EC2 Instances)
 
-This guide walks you through deploying the application in a **classic three-tier architecture** using:
-
-* **EC2 #1 — Frontend (Nginx + React Build)**
-* **EC2 #2 — Backend (Dockerized Node.js API)**
-* **EC2 #3 — Database (MySQL Server)**
+This document explains how to deploy the application using a **classic three-tier architecture** on AWS with three separate Ubuntu EC2 instances.
 
 ---
 
-## 🏗️ Architecture Overview
+## 🏗️ Architecture
 
 ```
-User → Frontend (Nginx)
-           ↓
-        Backend (Node.js Docker Container)
-           ↓
-        Database (MySQL Server)
+Internet User
+     ↓
+Frontend Server (Nginx + React)
+     ↓
+Backend Server (Dockerized Node.js API)
+     ↓
+Database Server (MySQL)
 ```
 
-Each tier runs on its own Ubuntu EC2 instance.
+Each layer communicates using **Private IP Addresses inside the same VPC**.
 
 ---
 
 ## ✅ Prerequisites
 
-* 3 Ubuntu 22.04 EC2 Instances
-* Security Groups configured (see below)
-* Node.js (v18+) installed on Frontend instance
+* 3 Ubuntu 22.04 EC2 instances in the **same VPC**
 * SSH access to all instances
-* `test.sql` file available on DB instance
+* `test.sql` file available for database setup
+* Open required ports using Security Groups (see below)
 
 ---
 
-## 🔐 Security Group Configuration (IMPORTANT)
+## 🔐 Security Group Configuration
 
-| Tier     | Allow Inbound | Source              |
-| -------- | ------------- | ------------------- |
-| Frontend | 80 (HTTP)     | 0.0.0.0/0           |
-| Backend  | 3000          | Frontend Private IP |
-| Database | 3306          | Backend Private IP  |
-| SSH      | 22            | Your IP             |
+| Instance | Port     | Source              |
+| -------- | -------- | ------------------- |
+| Frontend | 80       | 0.0.0.0/0           |
+| Backend  | 3000     | Frontend Private IP |
+| Database | 3306     | Backend Private IP  |
+| All      | 22 (SSH) | Your IP             |
 
-⚠️ Use **Private IPs between tiers**, not public IPs.
+⚠️ **Do NOT allow 3306 publicly.**
 
 ---
 
-# 🗄️ 1️⃣ Setup Database Server (EC2 #3)
+# 🗄️ 1️⃣ Database Server Setup (EC2 #3)
 
-## Install MySQL
+## Install MySQL Server
 
 ```bash
 sudo apt update
 sudo apt install mysql-server -y
 ```
 
-## Secure MySQL
+Ensure MySQL is running:
 
 ```bash
-sudo mysql_secure_installation
+sudo systemctl start mysql
+sudo systemctl enable mysql
+sudo systemctl status mysql
+```
+
+---
+
+## Login to MySQL
+
+```bash
+sudo mysql
 ```
 
 ---
 
 ## Create Database
 
-```bash
-sudo mysql
-```
-
 ```sql
 CREATE DATABASE test;
-EXIT;
 ```
 
 ---
 
-## Create Local User (for schema import)
-
-```bash
-sudo mysql
-```
+## Create Local User (for importing schema)
 
 ```sql
-CREATE USER 'localuser'@'localhost' IDENTIFIED BY 'StrongPassword';
+CREATE USER 'localuser'@'localhost' IDENTIFIED BY 'LocalPassword';
 GRANT ALL PRIVILEGES ON test.* TO 'localuser'@'localhost';
 FLUSH PRIVILEGES;
 EXIT;
@@ -92,19 +90,23 @@ EXIT;
 
 ## Import Schema
 
+Place `test.sql` in the server, then run:
+
 ```bash
 mysql -u localuser -p test < test.sql
 ```
 
 ---
 
-## Create Remote User (for Backend Access)
+## Create Remote User for Backend Access
 
-Replace `<BACKEND_PRIVATE_IP>`.
+Login again:
 
 ```bash
 sudo mysql
 ```
+
+Replace `<BACKEND_PRIVATE_IP>` with actual backend instance private IP.
 
 ```sql
 CREATE USER 'appuser'@'<BACKEND_PRIVATE_IP>' IDENTIFIED BY 'AppPassword';
@@ -115,7 +117,7 @@ EXIT;
 
 ---
 
-## Allow External Connections
+## Allow Remote Connections to MySQL
 
 Edit MySQL config:
 
@@ -123,13 +125,13 @@ Edit MySQL config:
 sudo nano /etc/mysql/mysql.conf.d/mysqld.cnf
 ```
 
-Change:
+Find:
 
 ```
 bind-address = 127.0.0.1
 ```
 
-To:
+Change to:
 
 ```
 bind-address = 0.0.0.0
@@ -141,31 +143,31 @@ bind-address = 0.0.0.0
 
 ```bash
 sudo systemctl restart mysql
-sudo systemctl status mysql
 ```
 
 ---
 
-# ⚙️ 2️⃣ Setup Backend Server (EC2 #2)
+# ⚙️ 2️⃣ Backend Server Setup (EC2 #2)
 
 ## Install Docker
 
 ```bash
 sudo apt update
 sudo apt install docker.io -y
-sudo systemctl enable docker
 sudo systemctl start docker
+sudo systemctl enable docker
 sudo usermod -aG docker ubuntu
 ```
 
-Logout/Login again.
+Log out and log back in.
 
 ---
 
-## Clone Project
+## Copy Backend Code to Server
 
 ```bash
-git clone <your-repo>
+scp -r backend ubuntu@<BACKEND_PUBLIC_IP>:~
+ssh ubuntu@<BACKEND_PUBLIC_IP>
 cd backend
 ```
 
@@ -193,19 +195,19 @@ docker build -t three-tier-backend .
 
 ---
 
-## Run Container
+## Run Backend Container
 
 ```bash
 docker run -d \
   --name backend \
-  -p 3000:3000 \
   --env-file .env \
+  -p 3000:3000 \
   three-tier-backend
 ```
 
 ---
 
-## Verify Backend
+## Verify Backend is Running
 
 ```bash
 curl http://localhost:3000
@@ -213,9 +215,9 @@ curl http://localhost:3000
 
 ---
 
-# 🎨 3️⃣ Setup Frontend Server (EC2 #1)
+# 🎨 3️⃣ Frontend Server Setup (EC2 #1)
 
-## Install Node.js
+## Install Node.js and NPM
 
 ```bash
 sudo apt update
@@ -224,12 +226,28 @@ sudo apt install nodejs npm -y
 
 ---
 
-## Build React App
+## Copy Client Code
 
 ```bash
+scp -r client ubuntu@<FRONTEND_PUBLIC_IP>:~
+ssh ubuntu@<FRONTEND_PUBLIC_IP>
 cd client
+```
+
+---
+
+## Install Dependencies
+
+```bash
 npm install
 npm install mysql2
+```
+
+---
+
+## Build Production Files
+
+```bash
 npm run build
 ```
 
@@ -243,7 +261,7 @@ sudo apt install nginx -y
 
 ---
 
-## Remove Default Page
+## Remove Default Nginx Page
 
 ```bash
 sudo rm -rf /var/www/html/*
@@ -251,22 +269,10 @@ sudo rm -rf /var/www/html/*
 
 ---
 
-## Copy Build Files
+## Copy React Build to Nginx Directory
 
 ```bash
 sudo cp -r build/* /var/www/html/
-```
-
----
-
-## Configure API Endpoint
-
-Edit frontend config (if needed):
-
-Ensure it points to:
-
-```
-http://<BACKEND_PRIVATE_IP>:3000
 ```
 
 ---
@@ -275,6 +281,7 @@ http://<BACKEND_PRIVATE_IP>:3000
 
 ```bash
 sudo systemctl restart nginx
+sudo systemctl enable nginx
 ```
 
 ---
@@ -289,11 +296,53 @@ http://<FRONTEND_PUBLIC_IP>
 
 ---
 
-# ✅ Deployment Complete!
+# ⚠️ Important Notes (Common Mistakes)
 
-You now have a fully working:
+### ✅ Use PRIVATE IPs Between Tiers
 
-✔ Isolated three-tier architecture
-✔ Backend not publicly exposed
-✔ Database secured to backend only
+Never connect services using public IPs internally.
 
+---
+
+### ✅ Ensure Instances Are in Same VPC/Subnet
+
+Otherwise backend cannot reach database.
+
+---
+
+### ✅ Backend Security Group Must Allow Only Frontend
+
+This prevents public API exposure.
+
+---
+
+### ✅ Database Must Allow Only Backend IP
+
+Protects database from direct access.
+
+---
+
+### ✅ Docker Container Must Stay Running
+
+Check using:
+
+```bash
+docker ps
+```
+
+---
+
+# 🎯 Deployment Complete
+
+You now have a fully functional three-tier architecture running on AWS EC2:
+
+✔ Independent scaling layers
+✔ Network-level isolation
+✔ Containerized backend
+✔ Traditional Nginx frontend
+✔ Secure MySQL database access
+
+---
+
+**Environment:** AWS EC2 Ubuntu Deployment
+**Purpose:** Demo / Learning Three-Tier Architecture
